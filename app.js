@@ -1,0 +1,31 @@
+const PALACES=['경복궁','창덕궁','창경궁','덕수궁','종묘'];
+const numberFormat=new Intl.NumberFormat('ko-KR');
+let rows=[];
+const $=s=>document.querySelector(s);
+async function loadData(){
+  const response=await fetch('data/visitors.csv');
+  if(!response.ok) throw new Error('자료 파일을 불러오지 못했습니다.');
+  const text=(await response.text()).replace(/^\uFEFF/,'').trim();
+  const lines=text.split(/\r?\n/); const heads=lines[0].split(',');
+  rows=lines.slice(1).filter(Boolean).map(line=>{const cells=line.split(',');const item={일자:cells[0]};heads.slice(1).forEach((key,i)=>item[key]=Number(cells[i+1]));return item;});
+  renderOverview(); renderChart();
+}
+function val(row,palace,group){if(group==='전체')return Number(row[`${palace}(유료)`]||0)+Number(row[`${palace}(무료)`]||0);if(group==='외국인')return ['영어권','일어권','중어권','기타외국인'].reduce((n,g)=>n+Number(row[`${palace}(${g})`]||0),0);return Number(row[`${palace}(${group})`]||0)}
+function totalFor(row,palace){return val(row,palace,'전체')}
+function renderOverview(){
+ const all=rows.flatMap(r=>PALACES.map(p=>({date:r.일자,palace:p,value:totalFor(r,p)})));
+ const total=all.reduce((s,x)=>s+x.value,0);const avg=Math.round(total/365);const peak=all.reduce((a,b)=>b.value>a.value?b:a,all[0]);const sumByPalace=PALACES.map(p=>({p,n:rows.reduce((s,r)=>s+totalFor(r,p),0)})).sort((a,b)=>b.n-a.n);
+ $('#metrics').innerHTML=[['연간 총 관람객',numberFormat.format(total),'5개 궁궐 합계'],['일평균 관람객',numberFormat.format(avg),'365일 기준'],['하루 최다 관람객',numberFormat.format(peak.value),`${peak.date} · ${peak.palace}`],['관람객이 가장 많은 궁궐',sumByPalace[0].p,`${numberFormat.format(sumByPalace[0].n)}명`]].map(([label,value,note],i)=>`<article class="metric"><div class="metric-label">${label}</div><div class="metric-value">${value}${i<3?'<small>명</small>':''}</div><div class="metric-note">${note}</div></article>`).join('');
+}
+function monthly(palace){return Array.from({length:12},(_,i)=>rows.filter(r=>Number(r.일자.slice(5,7))===i+1).reduce((s,r)=>s+(palace==='전체 궁궐'?PALACES.reduce((x,p)=>x+totalFor(r,p),0):totalFor(r,palace)),0))}
+function renderChart(){const canvas=$('#chart'),ctx=canvas.getContext('2d'),data=monthly($('#palace-select').value);const ratio=window.devicePixelRatio||1;const w=canvas.clientWidth,h=canvas.clientHeight;canvas.width=w*ratio;canvas.height=h*ratio;ctx.scale(ratio,ratio);ctx.clearRect(0,0,w,h);const left=42,right=8,top=8,bottom=25,cw=w-left-right,ch=h-top-bottom;const max=Math.max(...data);ctx.font='10px DM Sans, sans-serif';ctx.textAlign='right';ctx.textBaseline='middle';for(let i=0;i<=3;i++){const y=top+ch*i/3;ctx.strokeStyle='#edf0ec';ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(w-right,y);ctx.stroke();ctx.fillStyle='#95a098';ctx.fillText(numberFormat.format(Math.round(max*(1-i/3)/10000)*10000),left-7,y)}const gap=7,bw=(cw-gap*11)/12;data.forEach((n,i)=>{const bh=n/max*ch,x=left+i*(bw+gap),y=top+ch-bh;ctx.fillStyle=i===new Date().getMonth()?'#176d56':'#79a992';ctx.beginPath();ctx.roundRect(x,y,bw,bh,4);ctx.fill();ctx.fillStyle='#78837d';ctx.textAlign='center';ctx.textBaseline='top';ctx.fillText(`${i+1}월`,x+bw/2,top+ch+8)})}
+async function callAgent(payload){const response=await fetch('/api/agent',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const data=await response.json();if(!response.ok)throw new Error(data.error||'응답을 받지 못했습니다.');return data}
+async function showAnswer(question){const box=$('#answer');box.hidden=false;box.innerHTML='<div class="answer-top"><strong>궁궐 데이터 Agent</strong><span>LLM Agent가 자료를 확인하고 있어요</span></div><div class="answer-text">잠시만 기다려 주세요…</div>';try{const data=await callAgent({action:'chat',question});box.querySelector('.answer-text').textContent=data.answer;box.querySelector('.answer-top span').textContent=`도구 사용: ${(data.tools_used||[]).join(', ')||'없음'}`;const src=document.createElement('div');src.className='answer-source';src.textContent='원본 CSV 기반 응답 · 자료: 국가유산청 궁능유적본부 「4대궁 관람객 수 현황」';box.append(src)}catch(error){box.querySelector('.answer-text').textContent=error.message;box.querySelector('.answer-top span').textContent='요청을 처리하지 못했어요'}box.scrollIntoView({behavior:'smooth',block:'nearest'})}
+
+let missionToken='';
+function makeEl(tag,className,text){const el=document.createElement(tag);if(className)el.className=className;if(text!==undefined)el.textContent=text;return el}
+$('#new-mission').addEventListener('click',async()=>{const button=$('#new-mission'),box=$('#mystery-result');button.disabled=true;button.textContent='단서를 준비 중…';box.textContent='AI가 실제 통계를 비교하고 있어요…';try{const data=await callAgent({action:'new_quiz'});missionToken=data.token;box.replaceChildren();box.append(makeEl('p','mission-title','AI 데이터 탐정 미션'));box.append(makeEl('p','mission-question',data.question));const clues=makeEl('ol','mission-clues');data.clues.forEach(clue=>clues.append(makeEl('li','',clue)));box.append(clues);const form=makeEl('form','guess-form');const input=makeEl('input');input.name='guess';input.placeholder='궁궐 이름을 입력해 보세요';input.autocomplete='off';input.required=true;const submit=makeEl('button','', '정답 확인');submit.type='submit';form.append(input,submit);box.append(form);form.addEventListener('submit',async event=>{event.preventDefault();submit.disabled=true;submit.textContent='확인 중…';try{const result=await callAgent({action:'check_guess',token:missionToken,guess:input.value});box.append(makeEl('p','mission-feedback',result.expired?result.message:result.explanation));if(!result.expired)box.append(makeEl('p','mission-tools',`정답: ${result.answer} · 사용 도구: ${(result.tools_used||[]).join(', ')}`))}catch(error){box.append(makeEl('p','mission-feedback',error.message))}submit.disabled=false;submit.textContent='정답 확인'});input.focus()}catch(error){box.textContent=error.message}finally{button.disabled=false;button.textContent='새 미션'}});
+$('#ask-form').addEventListener('submit',e=>{e.preventDefault();const q=$('#question').value.trim();if(q)showAnswer(q)});
+document.querySelectorAll('[data-question]').forEach(b=>b.addEventListener('click',()=>{$('#question').value=b.dataset.question;showAnswer(b.dataset.question)}));
+$('#palace-select').addEventListener('change',renderChart);window.addEventListener('resize',()=>rows.length&&renderChart());
+loadData().catch(error=>{$('#metrics').innerHTML=`<div class="metric error">${error.message}</div>`});
